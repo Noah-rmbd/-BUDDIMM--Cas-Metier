@@ -10,10 +10,11 @@ Pipeline Python de préparation, déduplication, enrichissement API (conforme RG
 .
 ├── 01_prepare_data.py          # Inspection, filtrage (dép. 78, SIREN 9 chiffres) et déduplication
 ├── 02_enrich_and_classify.py   # Enrichissement API (RGPD strict) et classification déterministe
+├── 03_llm_agent.py             # Qualification LLM (Gemini Flash) des cas ambigus et export final
 ├── requirements.txt            # Dépendances Python
-├── .gitignore                  # Exclusions Git (data/, cache/, out/, .venv/)
+├── .gitignore                  # Exclusions Git (data/, cache/, out/, .venv/, API_KEY.md)
 ├── data/                       # [Non suivi par Git] CSV bruts Sitadel
-├── cache/                      # [Non suivi par Git] Caches JSON des appels API
+├── cache/                      # [Non suivi par Git] Caches JSON des appels API et LLM
 └── out/                        # [Non suivi par Git] Fichiers générés (.parquet, .csv)
 ```
 
@@ -22,7 +23,8 @@ Pipeline Python de préparation, déduplication, enrichissement API (conforme RG
 ## Prérequis & Installation
 
 - **Python 3.10+** (testé avec Python 3.12)
-- Accès Internet pour l'étape 2 (APIs publiques gratuites sans clé : `recherche-entreprises.api.gouv.fr` et `data-asso.fr`)
+- Accès Internet pour l'étape 2 (APIs publiques gratuites sans clé : `recherche-entreprises.api.gouv.fr` et `data-asso.fr`) et l'étape 3 (API Gemini)
+- Pour l'étape 3, une clé API Gemini (Google AI Studio) fournie soit via la variable d'environnement `GEMINI_API_KEY`, soit dans un fichier local `API_KEY.md` (ignoré par Git) contenant `API_KEY = <votre_cle>`
 
 ```bash
 # 1. Créer et activer un environnement virtuel
@@ -78,10 +80,27 @@ Ce script :
 4. Marque `a_qualifier_llm = True` pour les `SCI / SCCV` ayant un dirigeant personne morale et pour la `Zone grise associative`.
 5. Ajoute `source_url` (`https://annuaire-entreprises.data.gouv.fr/entreprise/{siren}`) et exporte `out/demandeurs_pre_llm.csv`.
 
+### Étape 3 — Qualification LLM des cas ambigus & export final
+
+```bash
+python 03_llm_agent.py
+```
+
+Options disponibles :
+- `--max-items N` : nombre maximal de demandeurs ambigus (`a_qualifier_llm == True`) à qualifier, triés par surface totale décroissante (défaut : `30`).
+- `--sleep S` : pause en secondes après chaque appel Gemini pour respecter le palier gratuit (défaut : `4.5`).
+- `--model NAME` : modèle Gemini principal (défaut : `gemini-3.8-flash`).
+- `--fallback-model NAME` : modèle de repli en cas d'indisponibilité HTTP 503 répétée (défaut : `gemini-3.5-flash-lite`).
+
+Ce script :
+1. Sélectionne les `N` plus gros demandeurs marqués `a_qualifier_llm == True` dans `out/demandeurs_pre_llm.csv`.
+2. Interroge l'API Gemini en sortie JSON structurée stricte (`famille`, `confiance`, `justification`, `interet_buddimm`) avec mise en cache dans `cache/llm_results.json`.
+3. Fusionne les qualifications déterministes et LLM au niveau permis unique (`out/permis_78.parquet`) et génère `out/permis_78_qualifies.csv` (1 ligne par permis unique, avec `famille_finale`, `justification`, `methode_qualification` et `source_url`).
+
 ---
 
 ## Conformité RGPD
 
-Le script `02_enrich_and_classify.py` applique un filtrage strict avant toute écriture en cache, en sortie ou dans les logs :
-- **Aucune donnée de dirigeant personne physique** (`nom`, `prenoms`, `date_de_naissance`, `nationalite`, etc.) n'est conservée ni loguée.
-- Seuls les champs d'identification des personnes morales (`nom_complet`, `activite_principale`, `nature_juridique`, `complements` publics et `dirigeants` où `type_dirigeant == "personne morale"`) sont stockés.
+Les scripts `02_enrich_and_classify.py` et `03_llm_agent.py` appliquent un filtrage strict avant toute écriture en cache, envoi au LLM, export ou log :
+- **Aucune donnée de dirigeant personne physique** (`nom`, `prenoms`, `date_de_naissance`, `nationalite`, etc.) n'est conservée, envoyée ou loguée.
+- Seuls les champs publics d'identification des personnes morales (`nom_complet`, `activite_principale`, `nature_juridique`, `complements` publics, dirigeants `type_dirigeant == "personne morale"` et objet social Data-Asso) sont utilisés.

@@ -23,6 +23,7 @@ out/
 # Variables d'environnement et secrets
 .env
 .env.*
+API_KEY.md
 
 # Système et éditeurs
 .DS_Store
