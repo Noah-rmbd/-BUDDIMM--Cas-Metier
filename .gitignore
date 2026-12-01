@@ -1,0 +1,31 @@
+# Environnements virtuels Python
+.venv/
+venv/
+env/
+ENV/
+
+# Caches et artefacts Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Données brutes Sitadel (fichiers volumineux)
+data/
+
+# Caches API locaux
+cache/
+
+# Fichiers générés
+out/
+
+# Variables d'environnement et secrets
+.env
+.env.*
+
+# Système et éditeurs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

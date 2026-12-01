@@ -1,0 +1,87 @@
+# BUDDIMM — Pipeline Sitadel Yvelines (78)
+
+Pipeline Python de préparation, déduplication, enrichissement API (conforme RGPD) et pré-classification des demandeurs personnes morales à partir des données publiques **Sitadel** (permis de construire et autorisations d'urbanisme) pour le département des **Yvelines (78)**.
+
+---
+
+## Structure du projet
+
+```text
+.
+├── 01_prepare_data.py          # Inspection, filtrage (dép. 78, SIREN 9 chiffres) et déduplication
+├── 02_enrich_and_classify.py   # Enrichissement API (RGPD strict) et classification déterministe
+├── requirements.txt            # Dépendances Python
+├── .gitignore                  # Exclusions Git (data/, cache/, out/, .venv/)
+├── data/                       # [Non suivi par Git] CSV bruts Sitadel
+├── cache/                      # [Non suivi par Git] Caches JSON des appels API
+└── out/                        # [Non suivi par Git] Fichiers générés (.parquet, .csv)
+```
+
+---
+
+## Prérequis & Installation
+
+- **Python 3.10+** (testé avec Python 3.12)
+- Accès Internet pour l'étape 2 (APIs publiques gratuites sans clé : `recherche-entreprises.api.gouv.fr` et `data-asso.fr`)
+
+```bash
+# 1. Créer et activer un environnement virtuel
+python3 -m venv .venv
+source .venv/bin/activate
+
+# 2. Installer les dépendances
+pip install -r requirements.txt
+```
+
+---
+
+## Données d'entrée (`data/`)
+
+Placez les deux exports CSV Sitadel (disponibles sur *data.gouv.fr* / *SDES*) dans le dossier `data/` :
+- `data/sitadel_logements.csv`
+- `data/sitadel_locaux.csv`
+
+*(Les scripts détectent automatiquement le séparateur `;` ou `,` et lisent les fichiers volumineux par chunks.)*
+
+---
+
+## Utilisation
+
+### Étape 1 — Préparation & audit des données Sitadel
+
+```bash
+python 01_prepare_data.py
+```
+
+Ce script :
+1. Inspecte le séparateur et les colonnes utiles des deux CSV (`logements` et `locaux`).
+2. Filtre le département **78 (Yvelines)** et les demandeurs **personnes morales** (`SIREN_DEM` renseigné sur 9 chiffres).
+3. Unifie les deux sources dans `out/permis_78.parquet` (avec la colonne `source_fichier` = `logements` ou `locaux`).
+4. Génère la table dédupliquée `out/demandeurs_78.csv` (1 ligne par `siren` unique, avec nombre de permis sans double-compte des permis mixtes, surfaces consolidées et résumé des types de projets).
+5. Affiche un audit dans le terminal (volumétrie, % de DOC et DAACT manquants, top 10 des codes APE et catégories juridiques).
+
+### Étape 2 — Enrichissement API & pré-classification
+
+```bash
+python 02_enrich_and_classify.py
+```
+
+Options disponibles :
+- `--limit N` : traiter uniquement les `N` premiers SIREN (pratique pour un test rapide).
+- `--workers N` : nombre de threads pour l'API Recherche d'Entreprises (défaut : `8`, plafonné à 5 req/s via un `RateLimiter` à `0.2s`).
+- `--save-every N` : fréquence de sauvegarde incrémentale du cache JSON (défaut : `100`).
+
+Ce script :
+1. Interroge `https://recherche-entreprises.api.gouv.fr/search` avec cache local dans `cache/api_entreprises.json`.
+2. Applique les règles déterministes par ordre de priorité (`Medico-social`, `Bailleur social`, `Collectivite / Public`, `SCI / SCCV`, `Zone grise associative`, `Autre ESS / Association`, `Promoteur / Constructeur prive`, `Entreprise privee classique`, `Non determine`).
+3. Pour les cas `Zone grise associative`, interroge l'API publique `https://www.data-asso.fr/api/associations/search` (correspondance exacte sur SIREN, cache dans `cache/data_asso.json`) pour récupérer la thématique et l'objet social.
+4. Marque `a_qualifier_llm = True` pour les `SCI / SCCV` ayant un dirigeant personne morale et pour la `Zone grise associative`.
+5. Ajoute `source_url` (`https://annuaire-entreprises.data.gouv.fr/entreprise/{siren}`) et exporte `out/demandeurs_pre_llm.csv`.
+
+---
+
+## Conformité RGPD
+
+Le script `02_enrich_and_classify.py` applique un filtrage strict avant toute écriture en cache, en sortie ou dans les logs :
+- **Aucune donnée de dirigeant personne physique** (`nom`, `prenoms`, `date_de_naissance`, `nationalite`, etc.) n'est conservée ni loguée.
+- Seuls les champs d'identification des personnes morales (`nom_complet`, `activite_principale`, `nature_juridique`, `complements` publics et `dirigeants` où `type_dirigeant == "personne morale"`) sont stockés.
